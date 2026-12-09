@@ -1,0 +1,146 @@
+@startuml 04_sequence_receipt
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 17
+skinparam titleFontSize 21
+skinparam ArrowColor #344252
+skinparam ParticipantBorderColor #778795
+skinparam ParticipantBackgroundColor #EEF3F7
+skinparam ActorBorderColor #778795
+skinparam DatabaseBorderColor #778795
+skinparam DatabaseBackgroundColor #EEF3F7
+skinparam SequenceGroupBackgroundColor #EEF3F7
+skinparam SequenceGroupBorderColor #91A0AD
+skinparam NoteBackgroundColor #F3F6F8
+skinparam NoteBorderColor #91A0AD
+hide footbox
+title Фрагмент 1. Прием отчета
+actor "Лабораторная\nсистема" as Lab
+participant "API\nприложения" as API
+database "База\nданных" as DB
+collections "Закрытое\nхранилище" as Files
+
+Lab -> API : HTTPS POST\n/v1/resultEvents\neventId, пациент,\nотчет v3, PDF
+API -> DB : SQL: проверить повтор\nsenderId, eventId
+DB --> API : Новое событие
+API -> Files : HTTPS: сохранить PDF и сообщение
+Files --> API : Документы сохранены
+API -> DB : SQL: сохранить прием\nreceiptId, queued
+DB --> API : Прием сохранен
+API --> Lab : 202 Accepted\nreceiptId, queued
+@enduml
+
+@startuml 05_sequence_matching
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 17
+skinparam titleFontSize 21
+skinparam ArrowColor #344252
+skinparam ParticipantBorderColor #778795
+skinparam ParticipantBackgroundColor #EEF3F7
+skinparam ActorBorderColor #778795
+skinparam DatabaseBorderColor #778795
+skinparam DatabaseBackgroundColor #EEF3F7
+skinparam SequenceGroupBackgroundColor #EEF3F7
+skinparam SequenceGroupBorderColor #91A0AD
+skinparam NoteBackgroundColor #F3F6F8
+skinparam NoteBorderColor #91A0AD
+hide footbox
+title Фрагмент 2. Сопоставление пациента
+actor "Сотрудник\nклиники" as Staff
+participant "API\nприложения" as API
+participant "Фоновый\nобработчик" as Worker
+database "База\nданных" as DB
+
+Worker -> DB : SQL: взять задание\nreceiptId
+DB --> Worker : Данные пациента и отчета
+Worker -> DB : SQL: найти PatientLink\nи владельца отчета
+DB --> Worker : patientId, владелец отчета
+alt Связь не подтверждена
+  Worker -> DB : SQL: needsReview
+  Staff -> API : Ручная проверка\nHTTPS: receiptId,\npatientId, основание
+  API -> DB : SQL: сохранить связь, аудит и queued
+  API --> Staff : Решение сохранено
+else Пациент подтвержден
+  note over Worker, DB : Переход к проверке версии
+end
+@enduml
+
+@startuml 06_sequence_processing
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 17
+skinparam titleFontSize 21
+skinparam ArrowColor #344252
+skinparam ParticipantBorderColor #778795
+skinparam ParticipantBackgroundColor #EEF3F7
+skinparam ActorBorderColor #778795
+skinparam DatabaseBorderColor #778795
+skinparam DatabaseBackgroundColor #EEF3F7
+skinparam SequenceGroupBackgroundColor #EEF3F7
+skinparam SequenceGroupBorderColor #91A0AD
+skinparam NoteBackgroundColor #F3F6F8
+skinparam NoteBorderColor #91A0AD
+hide footbox
+title Фрагмент 3. Проверка и публикация
+participant "Фоновый\nобработчик" as Worker
+collections "Закрытое\nхранилище" as Files
+database "База\nданных" as DB
+
+Worker -> Files : HTTPS: прочитать PDF\ndocumentKey
+Files --> Worker : PDF и метаданные
+Worker -> DB : SQL: сверить sourceReportId,\nsourceVersionId, revisionOrder
+DB --> Worker : Текущая версия 2
+alt Версия новее текущей
+  Worker -> DB : SQL: сохранить версию 3, обновить текущую,\nзаписать аудит и задание уведомления
+  DB --> Worker : published, версия 3
+else Совпавший повтор или старая версия
+  Worker -> DB : SQL: duplicate или historical\nТекущая версия не меняется
+else Конфликт или неизвестный порядок
+  Worker -> DB : SQL: needsReview\nБез публикации
+end
+@enduml
+
+@startuml 07_sequence_access
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName DejaVu Sans
+skinparam defaultFontSize 17
+skinparam titleFontSize 21
+skinparam ArrowColor #344252
+skinparam ParticipantBorderColor #778795
+skinparam ParticipantBackgroundColor #EEF3F7
+skinparam ActorBorderColor #778795
+skinparam DatabaseBorderColor #778795
+skinparam DatabaseBackgroundColor #EEF3F7
+skinparam SequenceGroupBackgroundColor #EEF3F7
+skinparam SequenceGroupBorderColor #91A0AD
+skinparam NoteBackgroundColor #F3F6F8
+skinparam NoteBorderColor #91A0AD
+hide footbox
+title Фрагмент 4. Уведомление и доступ
+participant "Фоновый\nобработчик" as Worker
+participant "Провайдер\nуведомлений" as Push
+actor "Пациент /\nполучатель" as User
+participant "API\nприложения" as API
+database "База\nданных" as DB
+collections "Закрытое\nхранилище" as Files
+
+Worker -> DB : SQL: получить задание уведомления
+DB --> Worker : taskId, patientId, тип сообщения
+Worker -> Push : HTTPS: отправить\ntaskId, шаблон
+Push ->> User : Async: push\nбез медданных
+User -> API : Пациент: GET\nHTTPS, reportId
+API -> DB : SQL: владелец,\nтекущая версия
+DB --> API : Доступ, версия 3
+API -> Files : HTTPS: читать PDF\ndocumentKey
+Files --> API : PDF
+API --> User : 200: PDF версии 3
+User -> API : Получатель: GET\nHTTPS, grantId v2
+API -> DB : SQL: разрешение\nи текущая версия
+DB --> API : Разрешение v2,\nтекущая v3
+API --> User : 409 REPORT_CHANGED\nБез PDF
+@enduml
